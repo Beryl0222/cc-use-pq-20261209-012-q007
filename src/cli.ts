@@ -15,12 +15,18 @@ import {printable} from "./office/print.js";
 import {sheet,reviewSheet,sealSheet,verifySheet,boardingWindow} from "./office/runSheet.js";
 
 import {claims,disputes,sealDisputes,verifyDisputes} from "./office/disputes.js";
+import {gateIntake,headcountRequest,writeSeal} from "./gate/service.js";
+import {GateError} from "./gate/gate.js";
 
 const journey=["--from","--to","--after","--until","--size","--chairs","--limit"];
 const display=["--title","--party"];
 const hours=["--after","--until"];
+const gateIO=["--setup","--events"];
 const commands:Record<string,string[]>={
   disputes:["--request"],"seal-disputes":["--request","--output"],"verify-disputes":["--request","--report"],
+  "gate-apply":[...gateIO],"gate-snapshot":[...gateIO,"--at"],"gate-ticket":[...gateIO,"--id"],
+  "gate-headcount":gateIO,"gate-reconcile":[...gateIO,"--request"],
+  "gate-seal":[...gateIO,"--output"],"gate-verify":[...gateIO,"--report"],
   catalogue:[],convert:["--output"],print:[...display,"--output"],access:["--stop"],rights:["--id"],stranded:["--at"],
   sheet:["--request"],"seal-sheet":["--request","--output"],"verify-sheet":["--request","--report"],boardings:hours,intake:[],plan:journey,ticket:["--id"],trip:["--id"],
   station:["--id",...hours],crowd:hours,transfers:["--stop"],accounts:[],pending:["--at"],
@@ -35,6 +41,13 @@ const help=[
   "disputes --request 乘车异议.json 核对票段",
   "seal-disputes --request 乘车异议.json --output 核定.json",
   "verify-disputes --request 乘车异议.json --report 核定.json",
+  "gate-apply --setup 入口.json --events 入口事件.json 办理到站、换口与核销",
+  "gate-snapshot --setup 入口.json --events 入口事件.json --at 时间 查看两口承诺与可售名额",
+  "gate-ticket --setup 入口.json --events 入口事件.json --id 票号 查询单个旅客资格",
+  "gate-headcount --setup 入口.json --events 入口事件.json 按车门统计唯一核销旅客",
+  "gate-reconcile --setup 入口.json --events 入口事件.json --request 点客.json",
+  "gate-seal --setup 入口.json --events 入口事件.json --output 入口封口.json",
+  "gate-verify --setup 入口.json --events 入口事件.json --report 入口封口.json",
   "catalogue 查看线路、车站及来源登记",
   "intake 查看运营包接收状态",
   "convert --output 来件.tsv 转换结构化资料",
@@ -95,6 +108,34 @@ class Options {
 
 async function main(command:string,raw:string[]){
   const options=new Options(command,raw);
+  if(command.startsWith("gate-")){
+    const intake2=await gateIntake(options.get("--setup"),options.get("--events"));
+    const desk=intake2.desk;
+    switch(command){
+      case "gate-apply":
+        return {accepted:intake2.accepted,duplicates:intake2.duplicates,
+          shards:desk.shards,sha256:intake2.sha256};
+      case "gate-snapshot":
+        return {sha256:intake2.sha256,gates:desk.snapshot(options.int("--at",0,minuteLimit))};
+      case "gate-ticket":
+        return desk.inspect(options.id("--id"));
+      case "gate-headcount":
+        return {sha256:intake2.sha256,headcount:desk.headcount()};
+      case "gate-reconcile":{
+        const request=headcountRequest(await readJson(options.get("--request")));
+        return {name:request.name,...desk.reconcile(request.counts)};
+      }
+      case "gate-seal":{
+        const sealed=desk.seal();
+        await writeSeal(options.get("--output"),sealed);
+        return {signature:sealed.signature,events:sealed.events};
+      }
+      case "gate-verify":
+        return desk.verify(await readJson(options.get("--report"),8*1024*1024));
+      default:
+        throw new GateError("command",0,"未知入口命令");
+    }
+  }
   const schedule=new Timetable(await readJson(options.get("--timetable")));
   if(command==="catalogue") return schedule.catalogue();
   const path=options.get("--input");
@@ -169,7 +210,7 @@ if(!command||command==="--help"){
   try{
     console.log(JSON.stringify(await main(command,args),null,2));
   }catch(error){
-    if(error instanceof ManifestError){
+    if(error instanceof ManifestError||error instanceof GateError){
       console.error(JSON.stringify({error:error.code,offset:error.at,message:error.message}));
       process.exitCode=2;
     }else{
