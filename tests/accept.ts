@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {join} from "node:path";
+import {finished,folder,put,times} from "./fixture.js";
+const run=promisify(execFile);
+await folder(async dir=>{
+  const timetable=await put(dir,"timetable.json",JSON.stringify(times()));
+  const tape=await put(dir,"tape.tsv",finished());
+  const args=["--timetable",timetable,"--input",tape];
+  const command=async (name:string,chunk:number,extra:string[]=[])=>{
+    const child=await run(process.execPath,["dist/src/cli.js",name,...args,"--chunk",String(chunk),...extra]);
+    return JSON.parse(child.stdout);
+  };
+  const one=await command("intake",1);
+  const all=await command("intake",8192);
+  assert.deepEqual(one,all);
+  assert.equal(one.records,3);
+  assert.equal(one.summary.complete,1);
+  const ticket=await command("ticket",5,["--id","Alpha"]);
+  assert.equal(ticket.status,"complete");
+  assert.equal(ticket.itinerary.length,2);
+  const filename=join(dir,"receipt.json");
+  const result=await command("publish",3,["--title","合成接驳凭单","--output",filename]);
+  const back=await command("verify",1,["--report",filename]);
+  assert.equal(back.signature,result.signature);
+  const evidence=await put(dir,"look-up.json",JSON.stringify({points:[ticket.issue,ticket.itinerary[1].evidence]}));
+  const originals=await command("evidence",9,["--request",evidence]);
+  assert.equal(originals[1].fields[2],"River");
+  assert.equal(back.verified,true);
+  console.log(JSON.stringify({bundles:one.records,complete:one.summary.complete,points:originals.length,verified:back.verified}));
+});
